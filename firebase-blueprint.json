@@ -1,0 +1,386 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted support agent or administrator grant document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the agent/admin."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Display name shown in the live desk."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["agent", "admin"],
+          "description": "Support role level."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when role was granted."
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private user PII document separated from public display data.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "gameId": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "updatedAt"]
+    },
+    "DeskSettings": {
+      "title": "DeskSettings",
+      "description": "Non-PII branding and welcome message settings for the LiveDesk widget.",
+      "type": "object",
+      "properties": {
+        "brandName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "welcomeTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "welcomeSubtitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "cardGreeting": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "replyEstimate": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "onlineAgentCount": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "brandName",
+        "welcomeTitle",
+        "welcomeSubtitle",
+        "cardGreeting",
+        "replyEstimate",
+        "onlineAgentCount",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "BotFlow": {
+      "title": "BotFlow",
+      "description": "Automated quick-reply bot node for structured customer service menus.",
+      "type": "object",
+      "properties": {
+        "flowKey": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "buttons": {
+          "type": "array",
+          "description": "Bounded list (max 10) of quick-reply button objects { label, nextFlowKey }."
+        },
+        "escalateToAgent": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["flowKey", "title", "message", "buttons", "escalateToAgent", "order", "updatedAt", "updatedBy"]
+    },
+    "CannedResponse": {
+      "title": "CannedResponse",
+      "description": "Reusable support agent reply template.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "category", "content", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Customer service ticket/conversation header.",
+      "type": "object",
+      "properties": {
+        "customerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "customerGameId": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "waiting_agent", "resolved"]
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "assignedAgentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assignedAgentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "lastMessageText": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lastMessageSender": {
+          "type": "string",
+          "enum": ["customer", "bot", "agent"]
+        },
+        "unreadByAgent": {
+          "type": "boolean"
+        },
+        "unreadByCustomer": {
+          "type": "boolean"
+        },
+        "rating": {
+          "type": "number"
+        },
+        "ratingFeedback": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "customerId",
+        "customerName",
+        "customerGameId",
+        "status",
+        "category",
+        "assignedAgentId",
+        "assignedAgentName",
+        "lastMessageText",
+        "lastMessageSender",
+        "unreadByAgent",
+        "unreadByCustomer",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Single message inside a conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["customer", "bot", "agent"]
+        },
+        "senderName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "isButton": {
+          "type": "boolean"
+        },
+        "buttonPayload": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "quickReplyFlowKey": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "attachmentName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "conversationId",
+        "senderId",
+        "senderRole",
+        "senderName",
+        "text",
+        "isButton",
+        "createdAt"
+      ]
+    },
+    "AgentNote": {
+      "title": "AgentNote",
+      "description": "Internal agent-only note attached to a conversation.",
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["conversationId", "authorId", "authorName", "content", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted support agent/admin records keyed by Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private PII for a signed-in user."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/DeskSettings" },
+      "description": "LiveDesk branding and greeting configuration."
+    },
+    "/bot_flows/{flowId}": {
+      "schema": { "$ref": "#/entities/BotFlow" },
+      "description": "Editable automated quick-reply bot flows."
+    },
+    "/canned_responses/{responseId}": {
+      "schema": { "$ref": "#/entities/CannedResponse" },
+      "description": "Agent quick-reply template library."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Customer service support tickets."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Message thread subcollection for a conversation."
+    },
+    "/conversations/{conversationId}/agent_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/AgentNote" },
+      "description": "Internal agent-only notes on a conversation."
+    }
+  }
+}

@@ -1,0 +1,186 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-brand-50: #f3f2ff;
+  --color-brand-100: #e7e6ff;
+  --color-brand-200: #d1ceff;
+  --color-brand-300: #b2adff;
+  --color-brand-400: #8f88ff;
+  --color-brand-500: #6d63ff;
+  --color-brand-600: #5c52e6;
+  --color-brand-700: #4c42c4;
+}
+
+@layer base {
+  html, body {
+    font-family: "Plus Jakarta Sans", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
+    background-color: #f6f7fb;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button, a {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.widget-hero-gradient {
+  background: linear-gradient(180deg, #6968ff 0%, #9b9eff 38%, #e2e3ff 72%, #f8f8fc 100%);
+}
+
+.widget-btn-gradient {
+  background: linear-gradient(90deg, #6967ff 0%, #5c56f6 100%);
+}
+
+.widget-btn-gradient:hover {
+  background: linear-gradient(90deg, #5c59f5 0%, #4e48e6 100%);
+}
+
+@keyframes typingBounce {
+  0%, 60%, 100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.typing-dot {
+  animation: typingBounce 1.15s infinite ease-in-out;
+}
+.typing-dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.typing-dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes float3d {
+  0%, 100% {
+    transform: perspective(600px) rotateX(10deg) rotateY(-12deg) translateY(0px);
+  }
+  50% {
+    transform: perspective(600px) rotateX(6deg) rotateY(10deg) translateY(-6px);
+  }
+}
+
+@keyframes pendingShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes ringPulse3d {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}
+
+.pending-card-3d {
+  background: linear-gradient(160deg, #ffffff 0%, #f4f2ff 55%, #eae7ff 100%);
+  border: 1px solid rgba(109, 99, 255, 0.25);
+  box-shadow:
+    0 18px 34px -14px rgba(76, 66, 196, 0.34),
+    0 6px 14px -4px rgba(15, 23, 42, 0.10),
+    0 3px 0 0 rgba(109, 99, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  transform-style: preserve-3d;
+}
+
+.pending-cube-3d {
+  background: linear-gradient(145deg, #8b85ff 0%, #5c52e6 55%, #4137b8 100%);
+  box-shadow:
+    0 14px 24px -8px rgba(76, 66, 196, 0.52),
+    0 4px 0 0 #352ca1,
+    inset 0 2px 3px rgba(255, 255, 255, 0.52),
+    inset 0 -3px 6px rgba(18, 12, 74, 0.32);
+  animation: float3d 3.4s ease-in-out infinite;
+}
+
+.pending-ring-3d {
+  animation: ringPulse3d 2.1s ease-out infinite;
+}
+
+.progress-track-3d {
+  background: linear-gradient(180deg, #dcd8fb 0%, #ebe9ff 100%);
+  box-shadow:
+    inset 0 2px 4px rgba(67, 56, 202, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.progress-fill-3d {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(90deg, #6d63ff 0%, #5c52e6 55%, #8f88ff 100%);
+  box-shadow:
+    0 2px 8px rgba(92, 82, 230, 0.42),
+    inset 0 1px 1px rgba(255, 255, 255, 0.5);
+}
+
+.progress-fill-3d::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: pendingShimmer 1.9s ease-in-out infinite;
+}
+
+.approved-card-3d {
+  background: linear-gradient(160deg, #ffffff 0%, #ecfdf5 60%, #d1fae5 100%);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  box-shadow:
+    0 14px 28px -12px rgba(5, 150, 105, 0.28),
+    0 3px 0 0 rgba(16, 185, 129, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-dot,
+  .pending-cube-3d,
+  .pending-ring-3d,
+  .progress-fill-3d::after {
+    animation: none;
+  }
+  .typing-dot {
+    opacity: 0.7;
+  }
+}
+
+/* Subtle custom scrollbars for chat thread and ticket list */
+.slim-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.slim-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.slim-scroll::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.14);
+  border-radius: 9999px;
+}
+.slim-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.24);
+}

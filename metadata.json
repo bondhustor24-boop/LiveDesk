@@ -1,0 +1,6 @@
+{
+  "name": "Cv666 LiveDesk",
+  "description": "Real-time Bengali and English customer service widget, automated quick-reply flows, and live agent ticket desk.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

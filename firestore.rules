@@ -1,0 +1,335 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'bondhu.stor24@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['agent', 'admin'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPrivateProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'gameId', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('gameId' in data) || (data.gameId is string && data.gameId.size() <= 60)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeskSettings(data) {
+      return data.keys().hasAll([
+          'brandName', 'welcomeTitle', 'welcomeSubtitle', 'cardGreeting',
+          'replyEstimate', 'onlineAgentCount', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'brandName', 'welcomeTitle', 'welcomeSubtitle', 'cardGreeting',
+          'replyEstimate', 'onlineAgentCount', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 60 &&
+        data.welcomeTitle is string && data.welcomeTitle.size() >= 1 && data.welcomeTitle.size() <= 120 &&
+        data.welcomeSubtitle is string && data.welcomeSubtitle.size() <= 160 &&
+        data.cardGreeting is string && data.cardGreeting.size() <= 240 &&
+        data.replyEstimate is string && data.replyEstimate.size() <= 80 &&
+        data.onlineAgentCount is number && data.onlineAgentCount >= 0 && data.onlineAgentCount <= 999 &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy);
+    }
+
+    function isValidBotFlow(data) {
+      return data.keys().hasAll([
+          'flowKey', 'title', 'message', 'buttons',
+          'escalateToAgent', 'order', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'flowKey', 'title', 'message', 'buttons',
+          'escalateToAgent', 'order', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.flowKey is string && data.flowKey.size() >= 1 && data.flowKey.size() <= 64 &&
+        data.flowKey.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
+        data.buttons is list && data.buttons.size() <= 10 &&
+        (data.buttons.size() == 0 || data.buttons[0] is map) &&
+        data.escalateToAgent is bool &&
+        data.order is number && data.order >= 0 && data.order <= 999 &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy);
+    }
+
+    function isValidCannedResponse(data) {
+      return data.keys().hasAll(['title', 'category', 'content', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'category', 'content', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 2000 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll([
+          'customerId', 'customerName', 'customerGameId', 'status', 'category',
+          'assignedAgentId', 'assignedAgentName', 'lastMessageText',
+          'lastMessageSender', 'unreadByAgent', 'unreadByCustomer',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'customerId', 'customerName', 'customerGameId', 'status', 'category',
+          'assignedAgentId', 'assignedAgentName', 'lastMessageText',
+          'lastMessageSender', 'unreadByAgent', 'unreadByCustomer',
+          'rating', 'ratingFeedback', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.customerId) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        data.customerGameId is string && data.customerGameId.size() <= 60 &&
+        data.status in ['open', 'waiting_agent', 'resolved'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.assignedAgentId is string && data.assignedAgentId.size() <= 128 &&
+        data.assignedAgentName is string && data.assignedAgentName.size() <= 100 &&
+        data.lastMessageText is string && data.lastMessageText.size() <= 500 &&
+        data.lastMessageSender in ['customer', 'bot', 'agent'] &&
+        data.unreadByAgent is bool &&
+        data.unreadByCustomer is bool &&
+        (!('rating' in data) || (data.rating is number && data.rating >= 1 && data.rating <= 5)) &&
+        (!('ratingFeedback' in data) || (data.ratingFeedback is string && data.ratingFeedback.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+          'conversationId', 'senderId', 'senderRole', 'senderName',
+          'text', 'isButton', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'conversationId', 'senderId', 'senderRole', 'senderName',
+          'text', 'isButton', 'buttonPayload', 'quickReplyFlowKey',
+          'attachmentName', 'createdAt'
+        ]) &&
+        isValidId(data.conversationId) &&
+        isValidId(data.senderId) &&
+        data.senderRole in ['customer', 'bot', 'agent'] &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+        data.isButton is bool &&
+        (!('buttonPayload' in data) || (data.buttonPayload is string && data.buttonPayload.size() <= 120)) &&
+        (!('quickReplyFlowKey' in data) || (data.quickReplyFlowKey is string && data.quickReplyFlowKey.size() <= 64)) &&
+        (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAgentNote(data) {
+      return data.keys().hasAll(['conversationId', 'authorId', 'authorName', 'content', 'createdAt']) &&
+        data.keys().hasOnly(['conversationId', 'authorId', 'authorName', 'content', 'createdAt']) &&
+        isValidId(data.conversationId) &&
+        isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    // ---------- Admins ----------
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId) && isValidAdminUser(incoming()) &&
+        incoming().uid == userId && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(userId) && isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role']);
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // ---------- Private User Profiles (PII Isolated) ----------
+    match /users/{userId}/private/{docId} {
+      allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+      allow list: if isOwner(userId) || isAdmin();
+      allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(docId) &&
+        isValidPrivateProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(docId) &&
+        isValidPrivateProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'gameId', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(userId) && isValidId(docId);
+    }
+
+    // ---------- Desk Settings (Public non-PII Branding) ----------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(settingId) && isValidDeskSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(settingId) && isValidDeskSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'brandName', 'welcomeTitle', 'welcomeSubtitle', 'cardGreeting',
+          'replyEstimate', 'onlineAgentCount', 'updatedAt', 'updatedBy'
+        ]);
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // ---------- Automated Bot Flows (Public non-PII Menu) ----------
+    match /bot_flows/{flowId} {
+      allow get: if isValidId(flowId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(flowId) && isValidBotFlow(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(flowId) && isValidBotFlow(incoming()) &&
+        incoming().flowKey == existing().flowKey &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'message', 'buttons', 'escalateToAgent', 'order', 'updatedAt', 'updatedBy'
+        ]);
+      allow delete: if isAdmin() && isValidId(flowId);
+    }
+
+    // ---------- Canned Responses (Admin/Agent Only) ----------
+    match /canned_responses/{responseId} {
+      allow get: if isAdmin() && isValidId(responseId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(responseId) && isValidCannedResponse(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(responseId) && isValidCannedResponse(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'content', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(responseId);
+    }
+
+    // ---------- Conversations (Support Tickets) ----------
+    match /conversations/{conversationId} {
+      allow get: if isSignedIn() && isValidId(conversationId) &&
+        (existing().customerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (existing().customerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(conversationId) &&
+        isValidConversation(incoming()) &&
+        incoming().customerId == request.auth.uid &&
+        incoming().assignedAgentId == '' &&
+        incoming().assignedAgentName == '' &&
+        incoming().status in ['open', 'waiting_agent'] &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() && isValidId(conversationId) &&
+        isValidConversation(incoming()) &&
+        incoming().customerId == existing().customerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Tier 1: Admin/Agent can manage ticket status, assignment, unread, and preview
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'category', 'assignedAgentId', 'assignedAgentName',
+            'lastMessageText', 'lastMessageSender', 'unreadByAgent',
+            'unreadByCustomer', 'updatedAt'
+          ])) ||
+          // Tier 2: Customer sending message or escalating active (non-resolved) ticket
+          (existing().customerId == request.auth.uid &&
+            existing().status != 'resolved' &&
+            incoming().status in ['open', 'waiting_agent'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'category', 'customerGameId', 'lastMessageText',
+              'lastMessageSender', 'unreadByAgent', 'unreadByCustomer', 'updatedAt'
+            ])) ||
+          // Tier 2: Customer submitting rating on a resolved ticket (terminal state protection)
+          (existing().customerId == request.auth.uid &&
+            existing().status == 'resolved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'rating', 'ratingFeedback', 'unreadByCustomer', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isAdmin() && isValidId(conversationId);
+
+      // ---------- Messages Subcollection (Master Gate) ----------
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && (
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.customerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && isValidId(conversationId) && (
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.customerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isVerified() && isValidId(conversationId) && isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          incoming().conversationId == conversationId &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/conversations/$(conversationId)) && (
+            // Customer posting own message or deterministic bot reply on their own ticket
+            (get(/databases/$(database)/documents/conversations/$(conversationId)).data.customerId == request.auth.uid &&
+              get(/databases/$(database)/documents/conversations/$(conversationId)).data.status != 'resolved' && (
+                (incoming().senderRole == 'customer' && incoming().senderId == request.auth.uid) ||
+                (incoming().senderRole == 'bot' && incoming().senderId == 'bot')
+              )) ||
+            // Admin/Agent posting live reply
+            (isAdmin() && incoming().senderRole == 'agent' && incoming().senderId == request.auth.uid)
+          );
+        allow update, delete: if false;
+      }
+
+      // ---------- Internal Agent Notes Subcollection (Admin/Agent Only) ----------
+      match /agent_notes/{noteId} {
+        allow get: if isAdmin() && isValidId(conversationId) && isValidId(noteId);
+        allow list: if isAdmin() && isValidId(conversationId);
+        allow create: if isAdmin() && isValidId(conversationId) && isValidId(noteId) &&
+          isValidAgentNote(incoming()) &&
+          incoming().conversationId == conversationId &&
+          incoming().authorId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/conversations/$(conversationId));
+        allow update, delete: if isAdmin() && isValidId(conversationId) && isValidId(noteId);
+      }
+    }
+  }
+}
