@@ -258,10 +258,10 @@ export function PasswordResetForm({
             <ShieldCheck className="w-4 h-4 text-white" />
           </div>
           <div className="min-w-0">
-            <h3 className="text-[13px] font-semibold leading-tight truncate">
+            <h3 className="text-[14px] font-semibold leading-snug truncate">
               উইথড্রয়াল পাসওয়ার্ড যাচাই ফর্ম
             </h3>
-            <p className="text-[11px] text-white/85 leading-tight mt-0.5">
+            <p className="text-[12px] text-white/90 leading-snug mt-0.5">
               নিরাপদ ৩-ধাপ অ্যাকাউন্ট ভেরিফিকেশন
             </p>
           </div>
@@ -299,12 +299,12 @@ export function PasswordResetForm({
                       {isCompleted ? <Check className="w-3.5 h-3.5" /> : item.id}
                     </div>
                     <span
-                      className={`text-[10px] font-semibold whitespace-nowrap ${
+                      className={`text-[11px] font-semibold whitespace-nowrap ${
                         isCompleted
                           ? 'text-emerald-700'
                           : isActive
                             ? 'text-[#4c42c4]'
-                            : 'text-slate-400'
+                            : 'text-slate-500'
                       }`}
                     >
                       {item.title}
@@ -331,11 +331,11 @@ export function PasswordResetForm({
         {step === 1 && (
           <form onSubmit={handleStep1Submit} className="space-y-3.5">
             <div>
-              <label className="block text-[12px] font-semibold text-slate-700 mb-1.5">
+              <label className="block text-[13px] font-semibold text-slate-800 mb-1.5">
                 ইউজারনেম <span className="text-red-500">*</span>
               </label>
               <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <User className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   required
@@ -343,35 +343,35 @@ export function PasswordResetForm({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="আপনার গেম ইউজারনেম লিখুন"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3 py-2.5 text-[13px] text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6d63ff]/25 focus:border-[#5c52e6] transition-all"
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50/70 pl-9 pr-3 py-2.5 text-[14px] text-slate-900 placeholder:text-slate-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6d63ff]/25 focus:border-[#5c52e6] transition-all"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-[12px] font-semibold text-slate-700 mb-1.5">
+              <label className="block text-[13px] font-semibold text-slate-800 mb-1.5">
                 ই-ওয়ালেট নাম / উত্তোলন নাম <span className="text-red-500">*</span>
               </label>
               <div className="relative">
-                <Wallet className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Wallet className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   required
                   maxLength={60}
                   value={walletName}
                   onChange={(e) => setWalletName(e.target.value)}
-                  placeholder="যেমন: বিকাশ / নগদ / রকেট / উপায়"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3 py-2.5 text-[13px] text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6d63ff]/25 focus:border-[#5c52e6] transition-all"
+                  placeholder="ই-ওয়ালেট / উত্তোলন নাম লিখুন"
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50/70 pl-9 pr-3 py-2.5 text-[14px] text-slate-900 placeholder:text-slate-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6d63ff]/25 focus:border-[#5c52e6] transition-all"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-[12px] font-semibold text-slate-700 mb-1.5">
+              <label className="block text-[13px] font-semibold text-slate-800 mb-1.5">
                 ইমেইল ঠিকানা (Gmail) <span className="text-red-500">*</span>
               </label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="email"
                   required
@@ -379,7 +379,7 @@ export function PasswordResetForm({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="example@gmail.com"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3 py-2.5 text-[13px] text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6d63ff]/25 focus:border-[#5c52e6] transition-all"
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50/70 pl-9 pr-3 py-2.5 text-[14px] text-slate-900 placeholder:text-slate-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6d63ff]/25 focus:border-[#5c52e6] transition-all"
                 />
               </div>
             </div>
@@ -393,7 +393,7 @@ export function PasswordResetForm({
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 px-4 rounded-xl widget-btn-gradient text-white text-[13px] font-semibold shadow-[0_6px_16px_-4px_rgba(92,82,230,0.48)] hover:shadow-[0_8px_20px_-4px_rgba(92,82,230,0.58)] active:scale-[0.99] disabled:opacity-50 transition-all inline-flex items-center justify-center gap-2"
+              className="w-full py-3 px-4 rounded-xl widget-btn-gradient text-white text-[14px] font-semibold shadow-[0_6px_16px_-4px_rgba(92,82,230,0.48)] hover:shadow-[0_8px_20px_-4px_rgba(92,82,230,0.58)] active:scale-[0.99] disabled:opacity-50 transition-all inline-flex items-center justify-center gap-2"
             >
               {loading ? (
                 <>
@@ -408,7 +408,7 @@ export function PasswordResetForm({
               )}
             </button>
 
-            <p className="text-[11px] text-slate-400 text-center">
+            <p className="text-[12px] text-slate-500 text-center">
               🔒 আপনার তথ্য সম্পূর্ণ এনক্রিপ্টেড ও সুরক্ষিত রাখা হয়
             </p>
           </form>

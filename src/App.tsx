@@ -3,7 +3,14 @@ import { CustomerWidget } from './components/CustomerWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 export default function App() {
-  const isAdminRoute = window.location.pathname.replace(/\/+$/, '') === '/admin';
+  const path = window.location.pathname.replace(/\/+$/, '');
+  const hash = window.location.hash.replace(/\/+$/, '');
+  const params = new URLSearchParams(window.location.search);
+  const isAdminRoute =
+    path === '/admin' ||
+    hash === '#admin' ||
+    hash === '#/admin' ||
+    params.get('admin') === '1';
 
   return (
     <ErrorBoundary>

@@ -1,9 +1,12 @@
-import { Globe, Network, UserRound } from 'lucide-react';
+import { Globe } from 'lucide-react';
+import agentAvatar1 from '../assets/images/agent_avatar_1_1797735420164.jpg';
+import agentAvatar2 from '../assets/images/agent_avatar_2_1797735419228.jpg';
+import agentAvatar3 from '../assets/images/agent_avatar_3_1797735420750.jpg';
 
 export function BrandGlobeIcon({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
   const dims =
     size === 'sm'
-      ? 'w-7 h-7 rounded-lg'
+      ? 'w-8 h-8 rounded-lg'
       : size === 'lg'
         ? 'w-11 h-11 rounded-xl'
         : 'w-9 h-9 rounded-lg';
@@ -21,31 +24,42 @@ export function BrandGlobeIcon({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
 
 export function LiveAgentIcon() {
   return (
-    <div
-      className="w-6 h-6 rounded-full bg-[#b9b4ff] text-[#3f37c9] flex items-center justify-center shrink-0"
-      aria-hidden="true"
-    >
-      <Network className="w-3.5 h-3.5" strokeWidth={2} />
-    </div>
+    <img
+      src={agentAvatar1}
+      alt="Cv666 সাপোর্ট এজেন্ট"
+      className="w-7 h-7 rounded-full object-cover object-top border border-[#d6d2ff] shadow-xs shrink-0"
+    />
   );
 }
 
 export function SupportAvatarStack({ extraCount = 29 }: { extraCount?: number }) {
   return (
     <div className="flex items-center -space-x-2" aria-label={`${extraCount + 3} জন সাপোর্ট এজেন্ট`}>
-      <div className="relative w-8 h-8 rounded-full border-2 border-white bg-gradient-to-br from-rose-200 to-amber-100 flex items-center justify-center text-[11px] font-semibold text-rose-900">
-        AN
-        <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-slate-300 border border-white" />
-      </div>
-      <div className="relative w-8 h-8 rounded-full border-2 border-white bg-gradient-to-br from-sky-200 to-indigo-200 flex items-center justify-center text-[11px] font-semibold text-indigo-900">
-        SR
+      <div className="relative w-9 h-9 rounded-full border-2 border-white shadow-xs overflow-hidden bg-slate-100">
+        <img
+          src={agentAvatar1}
+          alt="সাপোর্ট প্রতিনিধি"
+          className="w-full h-full object-cover object-top"
+        />
         <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 border border-white" />
       </div>
-      <div className="relative w-8 h-8 rounded-full border-2 border-white bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center">
-        <UserRound className="w-4 h-4" />
-        <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-slate-200 border border-white" />
+      <div className="relative w-9 h-9 rounded-full border-2 border-white shadow-xs overflow-hidden bg-slate-100">
+        <img
+          src={agentAvatar2}
+          alt="সাপোর্ট প্রতিনিধি"
+          className="w-full h-full object-cover object-top"
+        />
+        <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 border border-white" />
       </div>
-      <div className="w-8 h-8 rounded-full border-2 border-white bg-[#8e90ff] text-white flex items-center justify-center text-[11px] font-semibold tabular-nums">
+      <div className="relative w-9 h-9 rounded-full border-2 border-white shadow-xs overflow-hidden bg-slate-100">
+        <img
+          src={agentAvatar3}
+          alt="সাপোর্ট প্রতিনিধি"
+          className="w-full h-full object-cover object-top"
+        />
+        <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-amber-400 border border-white" />
+      </div>
+      <div className="w-9 h-9 rounded-full border-2 border-white bg-[#7f82ff] text-white flex items-center justify-center text-[11px] font-bold tabular-nums shadow-xs">
         +{extraCount}
       </div>
     </div>

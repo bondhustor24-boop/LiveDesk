@@ -1,10 +1,10 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import express, { type Request, type Response } from 'express';
 import nodemailer, { type Transporter } from 'nodemailer';
-import { createServer as createViteServer } from 'vite';
 import { DEFAULT_BOT_FLOWS, DEFAULT_DESK_SETTINGS } from './src/data/defaultFlows.ts';
 import type { BotFlow, ChatMessage, ChatSession, FormSubmissionRecord } from './src/types.ts';
 
@@ -42,7 +42,9 @@ const otpChallenges = new Map<string, OtpResetState>();
 // Keep salted scrypt hashes of submitted password reset requests strictly on server (never plaintext)
 const resetPasswordHashes = new Map<string, { salt: string; hash: string; username: string; walletName: string; email: string; updatedAt: number }>();
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.VERCEL
+  ? path.resolve(os.tmpdir(), 'cv666_data')
+  : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'chat_store.json');
 
 interface PersistedStore {
@@ -993,7 +995,7 @@ function sendBotFlow(session: ChatSession, flow: BotFlow) {
   });
 }
 
-async function createApp() {
+export function createExpressApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
@@ -1457,6 +1459,78 @@ async function createApp() {
     res.json({ ok: true, submissions: store.submissions });
   });
 
+  // Admin-only full chat session management from /admin panel
+  app.get('/api/admin/sessions', async (req: Request, res: Response) => {
+    const allowed = await verifyGoogleAdminToken(req.headers.authorization);
+    if (!allowed) {
+      res.status(401).json({ error: 'অননুমোদিত অ্যাক্সেস। অ্যাডমিন Google অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' });
+      return;
+    }
+    const items = Object.values(store.sessions)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 100)
+      .map((s) => ({
+        session: s,
+        messages: store.messages[s.id] || [],
+      }));
+    res.json({ items });
+  });
+
+  app.post('/api/admin/sessions/:sessionId/reply', async (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'অননুমোদিত অনুরোধ।' });
+      return;
+    }
+    const allowed = await verifyGoogleAdminToken(req.headers.authorization);
+    if (!allowed) {
+      res.status(401).json({ error: 'অননুমোদিত অ্যাক্সেস। অ্যাডমিন Google অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' });
+      return;
+    }
+    const sessionId = clampString(req.params.sessionId, 128);
+    const target = store.sessions[sessionId];
+    if (!target) {
+      res.status(404).json({ error: 'কথোপকথনটি পাওয়া যায়নি।' });
+      return;
+    }
+    const text = clampString(req.body?.text, 2000);
+    if (!text) {
+      res.status(400).json({ error: 'উত্তরের বার্তা খালি রাখা যাবে না।' });
+      return;
+    }
+    deliverAdminReply(target, text);
+    res.json({ ok: true, session: target, messages: store.messages[target.id] || [] });
+  });
+
+  app.post('/api/admin/sessions/:sessionId/close', async (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'অননুমোদিত অনুরোধ।' });
+      return;
+    }
+    const allowed = await verifyGoogleAdminToken(req.headers.authorization);
+    if (!allowed) {
+      res.status(401).json({ error: 'অননুমোদিত অ্যাক্সেস। অ্যাডমিন Google অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' });
+      return;
+    }
+    const sessionId = clampString(req.params.sessionId, 128);
+    const target = store.sessions[sessionId];
+    if (!target) {
+      res.status(404).json({ error: 'কথোপকথনটি পাওয়া যায়নি।' });
+      return;
+    }
+    target.status = 'resolved';
+    updateSession(target);
+    appendMessage(target.id, {
+      id: createId('msg'),
+      sessionId: target.id,
+      senderRole: 'agent',
+      senderName: `${DEFAULT_DESK_SETTINGS.brandName} সাপোর্ট অ্যাডমিন`,
+      text: 'আপনার কথোপকথনটি সমাধান হিসেবে বন্ধ করা হয়েছে। আরও সহায়তার প্রয়োজন হলে নতুন বার্তা পাঠান।',
+      isButton: false,
+      createdAt: Date.now(),
+    });
+    res.json({ ok: true, session: target, messages: store.messages[target.id] || [] });
+  });
+
   app.post('/api/chat/replay', (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'অননুমোদিত অনুরোধ।' });
@@ -1572,8 +1646,15 @@ async function createApp() {
     }
   });
 
+  return app;
+}
+
+async function startStandaloneServer() {
+  const app = createExpressApp();
+
   // ---------- Vite Dev / Static Production Serving ----------
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1595,4 +1676,6 @@ async function createApp() {
   });
 }
 
-void createApp();
+if (!process.env.VERCEL) {
+  void startStandaloneServer();
+}
