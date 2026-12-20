@@ -143,7 +143,7 @@ export async function createSupportSpreadsheet(
 
   // Write Bengali header row (never includes password or OTP columns)
   const headerRes = await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(data.spreadsheetId)}/values/${encodeURIComponent(`'${sheetTitle}'!A1:G1`)}?valueInputOption=RAW`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(data.spreadsheetId)}/values/${encodeURIComponent(`'${sheetTitle}'!A1:H1`)}?valueInputOption=RAW`,
     {
       method: 'PUT',
       headers: {
@@ -160,6 +160,7 @@ export async function createSupportSpreadsheet(
             'ইমেইল',
             'OTP যাচাই',
             'অনুমোদন স্ট্যাটাস',
+            'বর্তমান পাসওয়ার্ড যাচাই',
           ],
         ],
       }),
@@ -214,7 +215,7 @@ export async function syncSubmissionsToSheet(
   records: FormSubmissionRecord[],
 ): Promise<number> {
   const safeSheet = sheetTitle.replace(/'/g, "''");
-  const range = `'${safeSheet}'!A:G`;
+  const range = `'${safeSheet}'!A:H`;
 
   // Ensure header exists on empty sheet
   const existingRes = await fetch(
@@ -238,6 +239,12 @@ export async function syncSubmissionsToSheet(
     return 'অপেক্ষমাণ';
   };
 
+  const matchLabel = (m?: FormSubmissionRecord['currentPasswordMatch']) => {
+    if (m === 'matched') return 'মিলেছে';
+    if (m === 'mismatch') return 'মেলেনি';
+    return 'প্রথমবার';
+  };
+
   const formatRow = (r: FormSubmissionRecord): string[] => [
     `#${r.shortCode}`,
     new Date(r.submittedAt).toLocaleString('bn-BD'),
@@ -246,6 +253,7 @@ export async function syncSubmissionsToSheet(
     r.email,
     r.otpVerified ? 'যাচাইকৃত' : 'অযাচাইকৃত',
     statusLabel(r.approvalStatus),
+    matchLabel(r.currentPasswordMatch),
   ];
 
   // Replace entire structured range (header + all records) cleanly so approval statuses stay synced
@@ -258,6 +266,7 @@ export async function syncSubmissionsToSheet(
       'ইমেইল',
       'OTP যাচাই',
       'অনুমোদন স্ট্যাটাস',
+      'বর্তমান পাসওয়ার্ড যাচাই',
     ],
     ...records.map(formatRow),
   ];
@@ -272,7 +281,7 @@ export async function syncSubmissionsToSheet(
   }
 
   const updateRes = await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${safeSheet}'!A1:G${allRows.length}`)}?valueInputOption=RAW`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${safeSheet}'!A1:H${allRows.length}`)}?valueInputOption=RAW`,
     {
       method: 'PUT',
       headers: {

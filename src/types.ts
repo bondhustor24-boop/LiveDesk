@@ -25,6 +25,8 @@ export interface DeskSettings {
   onlineAgentCount: number;
 }
 
+export type CurrentPasswordMatch = 'matched' | 'mismatch' | 'first_time';
+
 export interface ChatSession {
   id: string;
   shortCode: string;
@@ -37,6 +39,7 @@ export interface ChatSession {
   resetCompleted?: boolean;
   approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   approvalNote?: string;
+  currentPasswordMatch?: CurrentPasswordMatch;
   rating?: number;
   ratingFeedback?: string;
 }
@@ -62,4 +65,5 @@ export interface FormSubmissionRecord {
   email: string;
   otpVerified: boolean;
   approvalStatus: 'pending' | 'approved' | 'rejected';
+  currentPasswordMatch?: CurrentPasswordMatch;
 }

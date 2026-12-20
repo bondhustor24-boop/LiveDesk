@@ -6,7 +6,13 @@ import path from 'path';
 import express, { type Request, type Response } from 'express';
 import nodemailer, { type Transporter } from 'nodemailer';
 import { DEFAULT_BOT_FLOWS, DEFAULT_DESK_SETTINGS } from './src/data/defaultFlows.ts';
-import type { BotFlow, ChatMessage, ChatSession, FormSubmissionRecord } from './src/types.ts';
+import type {
+  BotFlow,
+  ChatMessage,
+  ChatSession,
+  CurrentPasswordMatch,
+  FormSubmissionRecord,
+} from './src/types.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'bondhu.stor24@gmail.com').trim().toLowerCase();
@@ -39,8 +45,22 @@ interface OtpResetState {
 
 // Keep OTP/reset challenge state strictly in server memory (never persisted to disk or sent to Telegram)
 const otpChallenges = new Map<string, OtpResetState>();
-// Keep salted scrypt hashes of submitted password reset requests strictly on server (never plaintext)
-const resetPasswordHashes = new Map<string, { salt: string; hash: string; username: string; walletName: string; email: string; updatedAt: number }>();
+
+interface ActivePasswordHashEntry {
+  salt: string;
+  hash: string;
+  updatedAt: number;
+}
+
+interface PendingPasswordHashEntry {
+  salt: string;
+  hash: string;
+  username: string;
+  walletName: string;
+  email: string;
+  currentPasswordMatch: CurrentPasswordMatch;
+  updatedAt: number;
+}
 
 const DATA_DIR = process.env.VERCEL
   ? path.resolve(os.tmpdir(), 'cv666_data')
@@ -53,6 +73,9 @@ interface PersistedStore {
   telegramMap: Record<string, string>;
   tokenToSession: Record<string, string>;
   submissions: FormSubmissionRecord[];
+  // Salted one-way scrypt hashes ONLY — active passwords NEVER change until Admin APPROVE
+  activePasswordHashes: Record<string, ActivePasswordHashEntry>;
+  pendingPasswordHashes: Record<string, PendingPasswordHashEntry>;
   lastUpdateId: number;
 }
 
@@ -75,6 +98,14 @@ function loadStore(): PersistedStore {
         telegramMap: parsed.telegramMap || {},
         tokenToSession: parsed.tokenToSession || {},
         submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
+        activePasswordHashes:
+          parsed.activePasswordHashes && typeof parsed.activePasswordHashes === 'object'
+            ? parsed.activePasswordHashes
+            : {},
+        pendingPasswordHashes:
+          parsed.pendingPasswordHashes && typeof parsed.pendingPasswordHashes === 'object'
+            ? parsed.pendingPasswordHashes
+            : {},
         lastUpdateId: typeof parsed.lastUpdateId === 'number' ? parsed.lastUpdateId : 0,
       };
     }
@@ -87,6 +118,8 @@ function loadStore(): PersistedStore {
     telegramMap: {},
     tokenToSession: {},
     submissions: [],
+    activePasswordHashes: {},
+    pendingPasswordHashes: {},
     lastUpdateId: 0,
   };
 }
@@ -119,6 +152,19 @@ function getAllowedAppsScriptUrl(rawUrl: string): URL | null {
   }
 }
 
+function parsePasswordMatchStatus(raw: unknown): CurrentPasswordMatch {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'matched' || val === 'মিলেছে' || val === 'match') return 'matched';
+  if (val === 'mismatch' || val === 'মেলেনি' || val === 'not_matched') return 'mismatch';
+  return 'first_time';
+}
+
+function formatPasswordMatchBn(status?: CurrentPasswordMatch): string {
+  if (status === 'matched') return 'মিলেছে';
+  if (status === 'mismatch') return 'মেলেনি';
+  return 'প্রথমবার';
+}
+
 async function pushSubmissionToAppsScript(record: FormSubmissionRecord) {
   const parsed = getAllowedAppsScriptUrl(GOOGLE_SHEET_WEBHOOK_URL);
   if (!parsed) return;
@@ -136,6 +182,8 @@ async function pushSubmissionToAppsScript(record: FormSubmissionRecord) {
         email: record.email,
         otpVerified: record.otpVerified,
         approvalStatus: record.approvalStatus,
+        currentPasswordMatch: record.currentPasswordMatch || 'first_time',
+        currentPasswordMatchLabel: formatPasswordMatchBn(record.currentPasswordMatch),
       }),
     });
   } catch (err) {
@@ -158,11 +206,11 @@ async function fetchSubmissionsFromAppsScript(): Promise<FormSubmissionRecord[]>
     for (const row of data.submissions) {
       const code = clampString(row.shortCode, 16).replace(/^#/, '').toUpperCase();
       if (!code) continue;
-      const rawStatus = String(row.approvalStatus || '').toLowerCase();
+      const rawStatus = String(row.approvalStatus || '').trim().toLowerCase();
       const status: FormSubmissionRecord['approvalStatus'] =
-        rawStatus === 'approved' || rawStatus === 'অনুমোদিত'
+        rawStatus === 'approved' || rawStatus === 'অনুমোদিত' || rawStatus === 'approve'
           ? 'approved'
-          : rawStatus === 'rejected' || rawStatus === 'বাতিল'
+          : rawStatus === 'rejected' || rawStatus === 'বাতিল' || rawStatus === 'cancel' || rawStatus === 'cancelled'
             ? 'rejected'
             : 'pending';
       const ts = row.submittedAt ? Date.parse(String(row.submittedAt)) : Date.now();
@@ -174,6 +222,7 @@ async function fetchSubmissionsFromAppsScript(): Promise<FormSubmissionRecord[]>
         email: clampString(row.email, 160),
         otpVerified: row.otpVerified !== false && row.otpVerified !== 'false',
         approvalStatus: status,
+        currentPasswordMatch: parsePasswordMatchStatus(row.currentPasswordMatch),
       });
     }
     return results;
@@ -532,6 +581,15 @@ function hashPasswordScrypt(password: string): { salt: string; hash: string } {
   return { salt, hash: derived };
 }
 
+function verifyPasswordScrypt(password: string, salt: string, expectedHexHash: string): boolean {
+  try {
+    const derivedHex = crypto.scryptSync(password, salt, 64).toString('hex');
+    return safeCompare(derivedHex, expectedHexHash);
+  } catch {
+    return false;
+  }
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -854,22 +912,51 @@ async function forwardToTelegram(
   }
 }
 
-async function approveResetRequest(session: ChatSession, adminChatId: string) {
-  const record = resetPasswordHashes.get(session.id);
+async function approveResetRequest(
+  session: ChatSession,
+  adminChatId: string,
+  options?: { skipSheetPush?: boolean },
+) {
+  const pending = store.pendingPasswordHashes[session.shortCode];
   const existingSub = store.submissions.find((s) => s.shortCode === session.shortCode);
-  const verifiedUsername = record?.username || existingSub?.username || session.gameId || 'সদস্য';
-  const verifiedWallet = record?.walletName || existingSub?.walletName || '';
-  const verifiedEmail = record?.email || existingSub?.email || '';
+  const verifiedUsername = pending?.username || existingSub?.username || session.gameId || 'সদস্য';
+  const verifiedWallet = pending?.walletName || existingSub?.walletName || '';
+  const verifiedEmail = pending?.email || existingSub?.email || '';
+  const userKey = verifiedUsername.trim().toLowerCase();
+
+  // Promote staged pending password hash ONLY now that Admin explicitly APPROVED
+  if (pending && userKey) {
+    store.activePasswordHashes[userKey] = {
+      salt: pending.salt,
+      hash: pending.hash,
+      updatedAt: Date.now(),
+    };
+    delete store.pendingPasswordHashes[session.shortCode];
+  }
 
   session.approvalStatus = 'approved';
-  session.approvalNote = 'অ্যাডমিন আপনার অনুরোধটি অনুমোদন করেছেন।';
+  session.approvalNote = 'অ্যাডমিন আপনার পাসওয়ার্ড পরিবর্তনের অনুরোধটি অনুমোদন (APPROVE) করেছেন।';
   session.status = 'open';
   session.awaitingResetForm = false;
   session.resetCompleted = true;
   updateSession(session);
 
   if (existingSub) {
-    await upsertSubmissionAsync({ ...existingSub, approvalStatus: 'approved' });
+    const updated: FormSubmissionRecord = {
+      ...existingSub,
+      approvalStatus: 'approved',
+      currentPasswordMatch:
+        existingSub.currentPasswordMatch || pending?.currentPasswordMatch || 'first_time',
+    };
+    if (options?.skipSheetPush) {
+      const idx = store.submissions.findIndex((s) => s.shortCode === updated.shortCode);
+      if (idx >= 0) store.submissions[idx] = updated;
+      scheduleSave();
+    } else {
+      await upsertSubmissionAsync(updated);
+    }
+  } else {
+    scheduleSave();
   }
 
   let emailSent = false;
@@ -892,8 +979,8 @@ async function approveResetRequest(session: ChatSession, adminChatId: string) {
     senderRole: 'agent',
     senderName: `${DEFAULT_DESK_SETTINGS.brandName} সাপোর্ট অ্যাডমিন`,
     text: emailSent
-      ? `✅ অভিনন্দন ${verifiedUsername}! আপনার পাসওয়ার্ড পরিবর্তনের অনুরোধ অনুমোদিত হয়েছে এবং ${verifiedEmail} ঠিকানায় অনুমোদন বার্তা পাঠানো হয়েছে।`
-      : `✅ অভিনন্দন ${verifiedUsername}! আপনার পাসওয়ার্ড পরিবর্তনের অনুরোধ অ্যাডমিন কর্তৃক অনুমোদিত হয়েছে।`,
+      ? `✅ অভিনন্দন ${verifiedUsername}! অ্যাডমিন আপনার পাসওয়ার্ড পরিবর্তনের অনুরোধ APPROVE করেছেন এবং ${verifiedEmail} ঠিকানায় অনুমোদন বার্তা পাঠানো হয়েছে।`
+      : `✅ অভিনন্দন ${verifiedUsername}! অ্যাডমিন আপনার পাসওয়ার্ড পরিবর্তনের অনুরোধ APPROVE করেছেন। এখন আপনার নতুন পাসওয়ার্ড কার্যকর হয়েছে।`,
     isButton: false,
     createdAt: Date.now(),
   });
@@ -902,24 +989,46 @@ async function approveResetRequest(session: ChatSession, adminChatId: string) {
     await telegramApi('sendMessage', {
       chat_id: adminChatId,
       text: emailSent
-        ? `✅ #${session.shortCode} অনুমোদিত হয়েছে এবং ইমেইলে নিশ্চিতকরণ পাঠানো হয়েছে।`
-        : `✅ #${session.shortCode} অনুমোদিত হয়েছে।`,
+        ? `✅ #${session.shortCode} APPROVE করা হয়েছে এবং ইমেইলে নিশ্চিতকরণ পাঠানো হয়েছে।`
+        : `✅ #${session.shortCode} APPROVE করা হয়েছে। নতুন পাসওয়ার্ড কার্যকর হয়েছে।`,
     }).catch(() => {});
   }
 }
 
-async function rejectResetRequest(session: ChatSession, adminChatId: string, reason = '') {
+async function rejectResetRequest(
+  session: ChatSession,
+  adminChatId: string,
+  reason = '',
+  options?: { skipSheetPush?: boolean },
+) {
   const cleanReason = clampString(reason, 300);
+
+  // Discard staged new password — old active password remains 100% UNTOUCHED
+  delete store.pendingPasswordHashes[session.shortCode];
+
   session.approvalStatus = 'rejected';
   session.approvalNote =
-    cleanReason || 'প্রদত্ত তথ্য যাচাই করা যায়নি। অনুগ্রহ করে সঠিক তথ্য দিয়ে পুনরায় চেষ্টা করুন।';
+    cleanReason ||
+    'বর্তমান পাসওয়ার্ড যাচাইয়ে মেলেনি বা তথ্য সঠিক নয়। আপনার পুরোনো পাসওয়ার্ড অপরিবর্তিত রয়েছে।';
   session.status = 'open';
   session.resetCompleted = false;
   updateSession(session);
 
   const existingSub = store.submissions.find((s) => s.shortCode === session.shortCode);
   if (existingSub) {
-    await upsertSubmissionAsync({ ...existingSub, approvalStatus: 'rejected' });
+    const updated: FormSubmissionRecord = {
+      ...existingSub,
+      approvalStatus: 'rejected',
+    };
+    if (options?.skipSheetPush) {
+      const idx = store.submissions.findIndex((s) => s.shortCode === updated.shortCode);
+      if (idx >= 0) store.submissions[idx] = updated;
+      scheduleSave();
+    } else {
+      await upsertSubmissionAsync(updated);
+    }
+  } else {
+    scheduleSave();
   }
 
   appendMessage(session.id, {
@@ -927,7 +1036,7 @@ async function rejectResetRequest(session: ChatSession, adminChatId: string, rea
     sessionId: session.id,
     senderRole: 'agent',
     senderName: `${DEFAULT_DESK_SETTINGS.brandName} সাপোর্ট অ্যাডমিন`,
-    text: `❌ আপনার পাসওয়ার্ড পরিবর্তনের অনুরোধটি বাতিল করা হয়েছে।\nকারণ: ${session.approvalNote}`,
+    text: `❌ আপনার পাসওয়ার্ড পরিবর্তনের আবেদনটি বাতিল (CANCEL) করা হয়েছে।\nকারণ: ${session.approvalNote}`,
     isButton: false,
     createdAt: Date.now(),
   });
@@ -935,9 +1044,27 @@ async function rejectResetRequest(session: ChatSession, adminChatId: string, rea
   if (adminChatId) {
     await telegramApi('sendMessage', {
       chat_id: adminChatId,
-      text: `❌ #${session.shortCode} বাতিল করা হয়েছে।`,
+      text: `❌ #${session.shortCode} CANCEL করা হয়েছে। পুরোনো পাসওয়ার্ড অপরিবর্তিত রয়েছে।`,
     }).catch(() => {});
   }
+}
+
+function ensureSessionForSubmission(found: FormSubmissionRecord): ChatSession {
+  const existing = findSessionByShortCode(found.shortCode);
+  if (existing) return existing;
+  const created: ChatSession = {
+    id: `sess_${found.shortCode}`,
+    shortCode: found.shortCode,
+    gameId: found.username,
+    status: found.approvalStatus === 'pending' ? 'waiting_agent' : 'open',
+    category: 'উইথড্রয়াল পাসওয়ার্ড ভুলে গেছি',
+    createdAt: found.submittedAt,
+    updatedAt: Date.now(),
+    approvalStatus: found.approvalStatus,
+    currentPasswordMatch: found.currentPasswordMatch,
+  };
+  store.sessions[created.id] = created;
+  return created;
 }
 
 function findSessionByShortCode(shortCode: string): ChatSession | null {
@@ -1618,16 +1745,27 @@ export function createExpressApp() {
       return;
     }
 
-    // Store ONLY a salted scrypt hash on the server — NEVER store, log, or forward plaintext passwords
+    // Verify current password against stored salted scrypt hash (if user already has an active password)
+    const userKey = verifiedUsername.trim().toLowerCase();
+    const activeEntry = store.activePasswordHashes[userKey];
+    const currentPasswordMatch: CurrentPasswordMatch = !activeEntry
+      ? 'first_time'
+      : verifyPasswordScrypt(loginPassword, activeEntry.salt, activeEntry.hash)
+        ? 'matched'
+        : 'mismatch';
+
+    // Stage ONLY a salted scrypt hash of the NEW password in pendingPasswordHashes.
+    // NEVER overwrite store.activePasswordHashes until Admin explicitly clicks APPROVE!
     const hashed = hashPasswordScrypt(newPassword);
-    resetPasswordHashes.set(session.id, {
+    store.pendingPasswordHashes[session.shortCode] = {
       salt: hashed.salt,
       hash: hashed.hash,
       username: verifiedUsername,
       walletName: verifiedWallet,
       email: verifiedEmail,
+      currentPasswordMatch,
       updatedAt: Date.now(),
-    });
+    };
 
     // Immediately consume the one-time OTP challenge
     otpChallenges.delete(session.id);
@@ -1636,6 +1774,7 @@ export function createExpressApp() {
     session.resetCompleted = true;
     session.approvalStatus = 'pending';
     session.approvalNote = '';
+    session.currentPasswordMatch = currentPasswordMatch;
     session.gameId = verifiedUsername;
     session.status = 'waiting_agent';
     updateSession(session);
@@ -1649,18 +1788,26 @@ export function createExpressApp() {
       email: verifiedEmail,
       otpVerified: true,
       approvalStatus: 'pending',
+      currentPasswordMatch,
     });
 
-    // Notify Telegram admin with inline Approve/Reject buttons (NEVER send passwords or OTPs)
+    const matchNotice =
+      currentPasswordMatch === 'matched'
+        ? '✅ বর্তমান পাসওয়ার্ড: মিলেছে (APPROVE করা যাবে)'
+        : currentPasswordMatch === 'mismatch'
+          ? '❌ বর্তমান পাসওয়ার্ড: মেলেনি — সঙ্গে সঙ্গে CANCEL করুন!'
+          : 'ℹ️ বর্তমান পাসওয়ার্ড: প্রথমবার আবেদন (ম্যানুয়ালি যাচাই করুন)';
+
+    // Notify Telegram admin with inline APPROVE/CANCEL buttons (NEVER send passwords or OTPs)
     void forwardToTelegram(
       session,
-      `ইমেইল OTP যাচাই সম্পন্ন হয়েছে — অনুমোদনের অপেক্ষায়।\n👤 ইউজারনেম: ${verifiedUsername}\n💳 ই-ওয়ালেট / উত্তোলন নাম: ${verifiedWallet}\n📧 ইমেইল: ${verifiedEmail}\n🔒 পাসওয়ার্ড নিরাপদভাবে সার্ভারে হ্যাশ করা হয়েছে (নিরাপত্তার কারণে টেলিগ্রামে পাঠানো হয় না)\n\nকমান্ড: /approve ${session.shortCode} অথবা /reject ${session.shortCode} কারণ`,
-      '⏳ অনুমোদনের অনুরোধ',
+      `ইমেইল OTP যাচাই সম্পন্ন হয়েছে — অনুমোদনের অপেক্ষায়।\n👤 ইউজারনেম: ${verifiedUsername}\n💳 ই-ওয়ালেট / উত্তোলন নাম: ${verifiedWallet}\n📧 ইমেইল: ${verifiedEmail}\n${matchNotice}\n🔒 Admin APPROVE না করা পর্যন্ত পুরোনো পাসওয়ার্ড অপরিবর্তিত থাকবে।\n\nকমান্ড: /approve ${session.shortCode} অথবা /reject ${session.shortCode} কারণ`,
+      currentPasswordMatch === 'mismatch' ? '🚨 পাসওয়ার্ড মেলেনি — CANCEL করুন' : '⏳ অনুমোদনের অনুরোধ',
       {
         inline_keyboard: [
           [
-            { text: '✅ অনুমোদন করুন', callback_data: `approve:${session.shortCode}` },
-            { text: '❌ বাতিল করুন', callback_data: `reject:${session.shortCode}` },
+            { text: '✅ APPROVE করুন', callback_data: `approve:${session.shortCode}` },
+            { text: '❌ CANCEL করুন', callback_data: `reject:${session.shortCode}` },
           ],
         ],
       },
@@ -1671,7 +1818,7 @@ export function createExpressApp() {
       sessionId: session.id,
       senderRole: 'bot',
       senderName: `${DEFAULT_DESK_SETTINGS.brandName} লাইভ এজেন্ট`,
-      text: `ধন্যবাদ ${verifiedUsername}! আপনার অনুরোধটি অ্যাডমিনের অনুমোদনের জন্য পাঠানো হয়েছে। অনুমোদন সম্পন্ন হলেই এখানে বার্তা এবং ${verifiedEmail} ঠিকানায় নিশ্চিতকরণ ইমেইল পাঠানো হবে।`,
+      text: `ধন্যবাদ ${verifiedUsername}! আপনার পাসওয়ার্ড পরিবর্তনের আবেদনটি অ্যাডমিনের পর্যালোচনার জন্য পাঠানো হয়েছে। Admin APPROVE না করা পর্যন্ত আপনার পুরোনো পাসওয়ার্ড অপরিবর্তিত থাকবে। সিদ্ধান্ত হলেই এখানে বার্তা এবং ${verifiedEmail} ঠিকানায় জানানো হবে।`,
       isButton: false,
       createdAt: Date.now(),
     });
@@ -1679,7 +1826,8 @@ export function createExpressApp() {
     res.json({ ok: true, approvalStatus: 'pending', session });
   });
 
-  // Admin-only redacted submission feed merged with persistent Google Sheets data
+  // Admin-only redacted submission feed merged with persistent Google Sheets data.
+  // Also reconciles APPROVE / CANCEL decisions made directly inside the Google Sheet!
   app.get('/api/reset/submissions', async (req: Request, res: Response) => {
     const allowed = await verifyGoogleAdminToken(req.headers.authorization);
     if (!allowed) {
@@ -1688,10 +1836,46 @@ export function createExpressApp() {
     }
     const sheetRows = await fetchSubmissionsFromAppsScript();
     if (sheetRows.length > 0) {
-      const merged = new Map<string, FormSubmissionRecord>();
-      for (const r of sheetRows) merged.set(r.shortCode, r);
-      for (const r of store.submissions) merged.set(r.shortCode, r);
-      store.submissions = Array.from(merged.values()).sort((a, b) => b.submittedAt - a.submittedAt);
+      const existingByCode = new Map(store.submissions.map((s) => [s.shortCode, s]));
+      const reconciledActions: Array<{ code: string; status: 'approved' | 'rejected' }> = [];
+
+      for (const sheetRow of sheetRows) {
+        const local = existingByCode.get(sheetRow.shortCode);
+        if (!local) {
+          existingByCode.set(sheetRow.shortCode, sheetRow);
+        } else if (
+          local.approvalStatus === 'pending' &&
+          (sheetRow.approvalStatus === 'approved' || sheetRow.approvalStatus === 'rejected')
+        ) {
+          reconciledActions.push({ code: sheetRow.shortCode, status: sheetRow.approvalStatus });
+        } else if (!local.currentPasswordMatch && sheetRow.currentPasswordMatch) {
+          existingByCode.set(sheetRow.shortCode, {
+            ...local,
+            currentPasswordMatch: sheetRow.currentPasswordMatch,
+          });
+        }
+      }
+
+      store.submissions = Array.from(existingByCode.values()).sort(
+        (a, b) => b.submittedAt - a.submittedAt,
+      );
+      scheduleSave();
+
+      for (const act of reconciledActions) {
+        const found = store.submissions.find((s) => s.shortCode === act.code);
+        if (!found) continue;
+        const target = ensureSessionForSubmission(found);
+        if (act.status === 'approved') {
+          await approveResetRequest(target, TELEGRAM_ADMIN_CHAT_ID, { skipSheetPush: true });
+        } else {
+          await rejectResetRequest(
+            target,
+            TELEGRAM_ADMIN_CHAT_ID,
+            'Google Sheet অ্যাডমিন প্যানেল থেকে বাতিল (CANCEL) করা হয়েছে।',
+            { skipSheetPush: true },
+          );
+        }
+      }
     }
     res.json({ submissions: store.submissions });
   });
@@ -1708,30 +1892,36 @@ export function createExpressApp() {
       return;
     }
     const code = clampString(req.params.shortCode, 16).replace(/^#/, '').toUpperCase();
+    let found = store.submissions.find((s) => s.shortCode === code);
+    if (!found) {
+      const sheetRows = await fetchSubmissionsFromAppsScript();
+      found = sheetRows.find((s) => s.shortCode === code);
+      if (found) {
+        store.submissions.unshift(found);
+      }
+    }
     let target = findSessionByShortCode(code);
     if (!target) {
-      const sheetRows = await fetchSubmissionsFromAppsScript();
-      const found =
-        store.submissions.find((s) => s.shortCode === code) ||
-        sheetRows.find((s) => s.shortCode === code);
       if (!found) {
         res.status(404).json({ error: 'টিকিটটি পাওয়া যায়নি।' });
         return;
       }
-      if (!store.submissions.some((s) => s.shortCode === code)) {
-        store.submissions.unshift(found);
-      }
-      target = {
-        id: `sess_${code}`,
-        shortCode: code,
-        gameId: found.username,
-        status: 'waiting_agent',
-        category: 'উইথড্রয়াল পাসওয়ার্ড ভুলে গেছি',
-        createdAt: found.submittedAt,
-        updatedAt: Date.now(),
-      };
-      store.sessions[target.id] = target;
+      target = ensureSessionForSubmission(found);
     }
+
+    const matchStatus =
+      found?.currentPasswordMatch ||
+      target.currentPasswordMatch ||
+      store.pendingPasswordHashes[code]?.currentPasswordMatch;
+    if (matchStatus === 'mismatch' && req.body?.confirmMismatch !== true) {
+      res.status(409).json({
+        code: 'CURRENT_PASSWORD_MISMATCH',
+        error:
+          'সতর্কতা: ইউজারের বর্তমান পাসওয়ার্ড মেলেনি! নিরাপত্তার জন্য এই আবেদনটি CANCEL করুন।',
+      });
+      return;
+    }
+
     await approveResetRequest(target, TELEGRAM_ADMIN_CHAT_ID);
     res.json({ ok: true, submissions: store.submissions });
   });
@@ -1748,29 +1938,21 @@ export function createExpressApp() {
     }
     const code = clampString(req.params.shortCode, 16).replace(/^#/, '').toUpperCase();
     const reason = clampString(req.body?.reason, 300);
+    let found = store.submissions.find((s) => s.shortCode === code);
+    if (!found) {
+      const sheetRows = await fetchSubmissionsFromAppsScript();
+      found = sheetRows.find((s) => s.shortCode === code);
+      if (found) {
+        store.submissions.unshift(found);
+      }
+    }
     let target = findSessionByShortCode(code);
     if (!target) {
-      const sheetRows = await fetchSubmissionsFromAppsScript();
-      const found =
-        store.submissions.find((s) => s.shortCode === code) ||
-        sheetRows.find((s) => s.shortCode === code);
       if (!found) {
         res.status(404).json({ error: 'টিকিটটি পাওয়া যায়নি।' });
         return;
       }
-      if (!store.submissions.some((s) => s.shortCode === code)) {
-        store.submissions.unshift(found);
-      }
-      target = {
-        id: `sess_${code}`,
-        shortCode: code,
-        gameId: found.username,
-        status: 'waiting_agent',
-        category: 'উইথড্রয়াল পাসওয়ার্ড ভুলে গেছি',
-        createdAt: found.submittedAt,
-        updatedAt: Date.now(),
-      };
-      store.sessions[target.id] = target;
+      target = ensureSessionForSubmission(found);
     }
     await rejectResetRequest(target, TELEGRAM_ADMIN_CHAT_ID, reason);
     res.json({ ok: true, submissions: store.submissions });

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock3,
   FileSpreadsheet,
@@ -49,6 +50,7 @@ export function AdminPanel() {
   const [actionBusyCode, setActionBusyCode] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [mismatchApproveTarget, setMismatchApproveTarget] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -165,7 +167,7 @@ export function AdminPanel() {
     setErrorMsg(null);
   };
 
-  const handleApprove = async (shortCode: string) => {
+  const handleApprove = async (shortCode: string, confirmMismatch = false) => {
     if (!accessToken) return;
     setActionBusyCode(shortCode);
     setErrorMsg(null);
@@ -177,6 +179,7 @@ export function AdminPanel() {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
         },
+        body: JSON.stringify({ confirmMismatch }),
       });
       if (res.status === 401) {
         setNeedsAuth(true);
@@ -184,15 +187,21 @@ export function AdminPanel() {
         return;
       }
       const data = (await res.json()) as {
+        code?: string;
         submissions?: FormSubmissionRecord[];
         error?: string;
       };
+      if (res.status === 409 && data.code === 'CURRENT_PASSWORD_MISMATCH') {
+        setMismatchApproveTarget(shortCode);
+        return;
+      }
       if (!res.ok) {
         setErrorMsg(data.error || 'অনুমোদন করা যায়নি।');
         return;
       }
+      setMismatchApproveTarget(null);
       if (data.submissions) setSubmissions(data.submissions);
-      setNotice(`টিকিট #${shortCode} সফলভাবে অনুমোদিত হয়েছে।`);
+      setNotice(`টিকিট #${shortCode} সফলভাবে APPROVE করা হয়েছে। নতুন পাসওয়ার্ড কার্যকর হয়েছে।`);
       void loadAllData(accessToken);
     } catch {
       setErrorMsg('সার্ভারের সাথে সংযোগ করা যায়নি।');
@@ -232,7 +241,7 @@ export function AdminPanel() {
       }
       if (data.submissions) setSubmissions(data.submissions);
       setRejectReason('');
-      setNotice(`টিকিট #${code} বাতিল করা হয়েছে।`);
+      setNotice(`টিকিট #${code} বাতিল (CANCEL) করা হয়েছে। পুরোনো পাসওয়ার্ড অপরিবর্তিত রয়েছে।`);
       void loadAllData(accessToken);
     } catch {
       setErrorMsg('সার্ভারের সাথে সংযোগ করা যায়নি।');
@@ -325,13 +334,23 @@ export function AdminPanel() {
     let pending = 0;
     let approved = 0;
     let rejected = 0;
+    let mismatchPending = 0;
     for (const s of submissions) {
-      if (s.approvalStatus === 'pending') pending += 1;
-      else if (s.approvalStatus === 'approved') approved += 1;
+      if (s.approvalStatus === 'pending') {
+        pending += 1;
+        if (s.currentPasswordMatch === 'mismatch') mismatchPending += 1;
+      } else if (s.approvalStatus === 'approved') approved += 1;
       else if (s.approvalStatus === 'rejected') rejected += 1;
     }
     const waitingChats = chatItems.filter((c) => c.session.status === 'waiting_agent').length;
-    return { total: submissions.length, pending, approved, rejected, waitingChats };
+    return {
+      total: submissions.length,
+      pending,
+      approved,
+      rejected,
+      mismatchPending,
+      waitingChats,
+    };
   }, [submissions, chatItems]);
 
   const filtered = useMemo(() => {
@@ -405,6 +424,28 @@ export function AdminPanel() {
     );
   }
 
+  const passwordMatchBadge = (match?: FormSubmissionRecord['currentPasswordMatch']) => {
+    if (match === 'matched') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[12px] font-semibold">
+          <CheckCircle2 className="w-3.5 h-3.5" /> মিলেছে
+        </span>
+      );
+    }
+    if (match === 'mismatch') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-100 border border-rose-300 text-rose-800 text-[12px] font-bold">
+          <AlertTriangle className="w-3.5 h-3.5" /> মেলেনি (CANCEL)
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[12px] font-medium">
+        প্রথমবার
+      </span>
+    );
+  };
+
   const statusBadge = (status: FormSubmissionRecord['approvalStatus']) => {
     if (status === 'approved') {
       return (
@@ -459,7 +500,7 @@ export function AdminPanel() {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-[12px] font-medium hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            রিফ্রেশ
+            Sheet সিঙ্ক / রিফ্রেশ
           </button>
           <button
             type="button"
@@ -520,6 +561,22 @@ export function AdminPanel() {
         {/* ==================== ফর্ম রেকর্ড ট্যাব ==================== */}
         {activeTab === 'submissions' && (
           <>
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-[13px] text-indigo-950 flex items-start gap-2.5 leading-relaxed">
+              <ShieldCheck className="w-4 h-4 text-[#5c52e6] shrink-0 mt-0.5" />
+              <div>
+                <strong>Admin-নিয়ন্ত্রিত পাসওয়ার্ড পরিবর্তন:</strong> আপনি <strong>APPROVE</strong> না করা পর্যন্ত কোনো ইউজারের পুরোনো পাসওয়ার্ড পরিবর্তন হয় না। বর্তমান পাসওয়ার্ড <strong>মেলেনি</strong> দেখালে সঙ্গে সঙ্গে <strong>CANCEL</strong> করুন। Google Sheet-এর স্ট্যাটাস ড্রপডাউন পরিবর্তন করেও <strong>Sheet সিঙ্ক</strong> চাপলে সিদ্ধান্ত কার্যকর হবে।
+              </div>
+            </div>
+
+            {counts.mismatchPending > 0 && (
+              <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-[13px] text-rose-900 flex items-center gap-2 font-medium">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>
+                  সতর্কতা: <strong>{counts.mismatchPending}</strong>টি অপেক্ষমাণ আবেদনে বর্তমান পাসওয়ার্ড মেলেনি। যাচাই করে বাতিল (CANCEL) করুন।
+                </span>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
                 <div className="text-[12px] font-medium text-slate-600">মোট জমা ফর্ম</div>
@@ -584,17 +641,61 @@ export function AdminPanel() {
               </div>
             </div>
 
+            {mismatchApproveTarget && (
+              <div className="border border-rose-300 bg-rose-50 rounded-xl p-4 space-y-3">
+                <div className="flex items-start gap-2.5 text-rose-900">
+                  <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="text-[13px] leading-relaxed">
+                    <div className="font-bold text-[14px]">
+                      সতর্কতা: টিকিট #{mismatchApproveTarget}-এর বর্তমান পাসওয়ার্ড মেলেনি!
+                    </div>
+                    <p className="mt-0.5">
+                      ইউজারের দেওয়া বর্তমান পাসওয়ার্ডটি সংরক্ষিত হ্যাশের সাথে মেলেনি। নিরাপত্তার জন্য এই আবেদনটি <strong>CANCEL</strong> করা উচিত। আপনি কি নিশ্চিতভাবে CANCEL করতে চান?
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMismatchApproveTarget(null)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-[13px] font-medium text-slate-700"
+                  >
+                    বন্ধ করুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code = mismatchApproveTarget;
+                      setMismatchApproveTarget(null);
+                      setRejectTarget(code);
+                      setRejectReason('বর্তমান পাসওয়ার্ড মেলেনি — নিরাপত্তার কারণে CANCEL করা হয়েছে।');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-[13px] font-semibold hover:bg-rose-700"
+                  >
+                    CANCEL করুন (প্রস্তাবিত)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleApprove(mismatchApproveTarget, true)}
+                    className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-emerald-800 text-[12px] font-semibold hover:bg-emerald-50"
+                  >
+                    তবুও APPROVE করুন
+                  </button>
+                </div>
+              </div>
+            )}
+
             {rejectTarget && (
               <div className="border border-red-200 bg-red-50 rounded-xl p-4 space-y-2.5">
                 <div className="text-[14px] font-semibold text-red-900">
-                  টিকিট #{rejectTarget} বাতিলের কারণ (ঐচ্ছিক)
+                  টিকিট #{rejectTarget} বাতিলের (CANCEL) কারণ (ঐচ্ছিক)
                 </div>
                 <input
                   type="text"
                   maxLength={300}
                   value={rejectReason}
                   onChange={(e) => setRejectReason(e.target.value)}
-                  placeholder="কারণ লিখুন (ঐচ্ছিক)"
+                  placeholder="কারণ লিখুন (যেমন: বর্তমান পাসওয়ার্ড মেলেনি)"
                   className="w-full rounded-lg border border-red-200 bg-white px-3 py-2 text-[14px] focus:outline-none focus:ring-2 focus:ring-red-200"
                 />
                 <div className="flex items-center justify-end gap-2">
@@ -613,7 +714,7 @@ export function AdminPanel() {
                     onClick={() => void handleConfirmReject()}
                     className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-[13px] font-semibold hover:bg-red-700"
                   >
-                    বাতিল নিশ্চিত করুন
+                    CANCEL নিশ্চিত করুন
                   </button>
                 </div>
               </div>
@@ -627,7 +728,7 @@ export function AdminPanel() {
               </div>
             ) : (
               <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                <table className="w-full text-left border-collapse text-[13px] min-w-[780px]">
+                <table className="w-full text-left border-collapse text-[13px] min-w-[920px]">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-700">
                       <th className="py-2.5 px-3">টিকিট</th>
@@ -635,15 +736,25 @@ export function AdminPanel() {
                       <th className="py-2.5 px-3">ইউজারনেম</th>
                       <th className="py-2.5 px-3">ই-ওয়ালেট / উত্তোলন নাম</th>
                       <th className="py-2.5 px-3">ইমেইল</th>
+                      <th className="py-2.5 px-3">বর্তমান পাসওয়ার্ড</th>
                       <th className="py-2.5 px-3">স্ট্যাটাস</th>
-                      <th className="py-2.5 px-3 text-right">সিদ্ধান্ত</th>
+                      <th className="py-2.5 px-3 text-right">Admin সিদ্ধান্ত</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filtered.map((rec) => {
                       const isBusy = actionBusyCode === rec.shortCode;
+                      const isMismatchPending =
+                        rec.approvalStatus === 'pending' && rec.currentPasswordMatch === 'mismatch';
                       return (
-                        <tr key={rec.shortCode} className="hover:bg-slate-50/70">
+                        <tr
+                          key={rec.shortCode}
+                          className={
+                            isMismatchPending
+                              ? 'bg-rose-50/70 hover:bg-rose-50'
+                              : 'hover:bg-slate-50/70'
+                          }
+                        >
                           <td className="py-3 px-3 font-mono font-semibold text-slate-900">
                             #{rec.shortCode}
                           </td>
@@ -654,6 +765,9 @@ export function AdminPanel() {
                           <td className="py-3 px-3 text-slate-800">{rec.walletName}</td>
                           <td className="py-3 px-3 text-[13px] text-slate-700">{rec.email}</td>
                           <td className="py-3 px-3 whitespace-nowrap">
+                            {passwordMatchBadge(rec.currentPasswordMatch)}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
                             {statusBadge(rec.approvalStatus)}
                           </td>
                           <td className="py-3 px-3 text-right whitespace-nowrap">
@@ -663,20 +777,33 @@ export function AdminPanel() {
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => void handleApprove(rec.shortCode)}
-                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[12px] font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                                  className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold disabled:opacity-50 ${
+                                    isMismatchPending
+                                      ? 'border border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50'
+                                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  }`}
                                 >
-                                  {isBusy ? '…' : 'অনুমোদন'}
+                                  {isBusy ? '…' : 'APPROVE'}
                                 </button>
                                 <button
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => {
+                                    setMismatchApproveTarget(null);
                                     setRejectTarget(rec.shortCode);
-                                    setRejectReason('');
+                                    setRejectReason(
+                                      isMismatchPending
+                                        ? 'বর্তমান পাসওয়ার্ড মেলেনি — নিরাপত্তার কারণে CANCEL করা হয়েছে।'
+                                        : '',
+                                    );
                                   }}
-                                  className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-red-700 text-[12px] font-semibold hover:bg-red-50 disabled:opacity-50"
+                                  className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold disabled:opacity-50 ${
+                                    isMismatchPending
+                                      ? 'bg-rose-600 text-white hover:bg-rose-700'
+                                      : 'border border-red-200 bg-white text-red-700 hover:bg-red-50'
+                                  }`}
                                 >
-                                  বাতিল
+                                  CANCEL
                                 </button>
                               </div>
                             ) : (

@@ -617,6 +617,9 @@ export function PasswordResetForm({
                 </>
               )}
             </button>
+            <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+              Admin APPROVE না করা পর্যন্ত আপনার পুরোনো পাসওয়ার্ড অপরিবর্তিত থাকবে।
+            </p>
           </form>
         )}
 
