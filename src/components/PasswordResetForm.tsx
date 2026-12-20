@@ -43,6 +43,7 @@ export function PasswordResetForm({
 
   // Step 2 OTP fields
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const [otpChallengeToken, setOtpChallengeToken] = useState('');
   const [resetGrantToken, setResetGrantToken] = useState('');
   const [resendCooldown, setResendCooldown] = useState(0);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
@@ -95,10 +96,17 @@ export function PasswordResetForm({
           email: email.trim(),
         }),
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        otpChallengeToken?: string;
+        error?: string;
+      };
       if (!res.ok) {
         setErrorMsg(data.error || 'OTP পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
         return false;
+      }
+      if (data.otpChallengeToken) {
+        setOtpChallengeToken(data.otpChallengeToken);
       }
       setOtpDigits(['', '', '', '', '', '']);
       setResendCooldown(45);
@@ -130,7 +138,7 @@ export function PasswordResetForm({
         method: 'POST',
         credentials: 'include',
         headers: headers(),
-        body: JSON.stringify({ otp: code }),
+        body: JSON.stringify({ otp: code, otpChallengeToken }),
       });
       const data = (await res.json()) as {
         ok?: boolean;

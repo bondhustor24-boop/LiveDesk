@@ -91,7 +91,7 @@ function loadStore(): PersistedStore {
   };
 }
 
-function upsertSubmission(record: FormSubmissionRecord) {
+async function upsertSubmissionAsync(record: FormSubmissionRecord) {
   const idx = store.submissions.findIndex((s) => s.shortCode === record.shortCode);
   if (idx >= 0) {
     store.submissions[idx] = record;
@@ -102,21 +102,33 @@ function upsertSubmission(record: FormSubmissionRecord) {
     }
   }
   scheduleSave();
-  void pushSubmissionToAppsScript(record);
+  await pushSubmissionToAppsScript(record);
+}
+
+function getAllowedAppsScriptUrl(rawUrl: string): URL | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    const allowedHosts = ['script.google.com', 'script.googleusercontent.com'];
+    if (parsed.protocol !== 'https:' || !allowedHosts.includes(parsed.hostname)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 async function pushSubmissionToAppsScript(record: FormSubmissionRecord) {
-  if (!GOOGLE_SHEET_WEBHOOK_URL) return;
+  const parsed = getAllowedAppsScriptUrl(GOOGLE_SHEET_WEBHOOK_URL);
+  if (!parsed) return;
   try {
-    const parsed = new URL(GOOGLE_SHEET_WEBHOOK_URL);
-    const allowedHosts = ['script.google.com', 'script.googleusercontent.com'];
-    if (parsed.protocol !== 'https:' || !allowedHosts.includes(parsed.hostname)) {
-      return;
-    }
     await fetch(parsed.toString(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(6000),
       body: JSON.stringify({
+        action: 'upsert',
         shortCode: `#${record.shortCode}`,
         submittedAt: new Date(record.submittedAt).toISOString(),
         username: record.username,
@@ -128,6 +140,46 @@ async function pushSubmissionToAppsScript(record: FormSubmissionRecord) {
     });
   } catch (err) {
     console.error('Google Sheet webhook error:', err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function fetchSubmissionsFromAppsScript(): Promise<FormSubmissionRecord[]> {
+  const parsed = getAllowedAppsScriptUrl(GOOGLE_SHEET_WEBHOOK_URL);
+  if (!parsed) return [];
+  try {
+    const res = await fetch(parsed.toString(), {
+      method: 'GET',
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { submissions?: Array<Record<string, unknown>> };
+    if (!Array.isArray(data.submissions)) return [];
+    const results: FormSubmissionRecord[] = [];
+    for (const row of data.submissions) {
+      const code = clampString(row.shortCode, 16).replace(/^#/, '').toUpperCase();
+      if (!code) continue;
+      const rawStatus = String(row.approvalStatus || '').toLowerCase();
+      const status: FormSubmissionRecord['approvalStatus'] =
+        rawStatus === 'approved' || rawStatus === 'অনুমোদিত'
+          ? 'approved'
+          : rawStatus === 'rejected' || rawStatus === 'বাতিল'
+            ? 'rejected'
+            : 'pending';
+      const ts = row.submittedAt ? Date.parse(String(row.submittedAt)) : Date.now();
+      results.push({
+        shortCode: code,
+        submittedAt: Number.isFinite(ts) ? ts : Date.now(),
+        username: clampString(row.username, 60),
+        walletName: clampString(row.walletName, 60),
+        email: clampString(row.email, 160),
+        otpVerified: row.otpVerified !== false && row.otpVerified !== 'false',
+        approvalStatus: status,
+      });
+    }
+    return results;
+  } catch (err) {
+    console.error('Google Sheet read error:', err instanceof Error ? err.message : String(err));
+    return [];
   }
 }
 
@@ -306,12 +358,99 @@ function extractSessionToken(req: Request): string | null {
   return null;
 }
 
+function getSigningSecret(): string {
+  const explicit = (process.env.SESSION_SECRET || '').trim();
+  if (explicit.length >= 16) return explicit;
+  // Deterministically derive a shared key across serverless instances from existing server-side env vars
+  return crypto
+    .createHash('sha256')
+    .update(`cv666-hmac:${SMTP_PASS}:${TELEGRAM_BOT_TOKEN}:${getFirebaseWebApiKey()}:${ADMIN_EMAIL}`)
+    .digest('hex');
+}
+
+function signToken(payload: Record<string, unknown>): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(body)
+    .digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifySignedToken<T extends { exp?: number }>(token: unknown): T | null {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+  const expected = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(body)
+    .digest('base64url');
+  if (!safeCompare(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as T;
+    if (typeof parsed.exp === 'number' && Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+interface SignedSessionPayload {
+  id: string;
+  shortCode: string;
+  category: string;
+  createdAt: number;
+  exp: number;
+}
+
+interface SignedOtpChallengePayload {
+  sessionId: string;
+  username: string;
+  walletName: string;
+  email: string;
+  otpSalt: string;
+  otpHash: string;
+  lastSentAt: number;
+  exp: number;
+}
+
+interface SignedResetGrantPayload {
+  sessionId: string;
+  username: string;
+  walletName: string;
+  email: string;
+  verified: true;
+  exp: number;
+}
+
 function getAuthenticatedSession(req: Request): ChatSession | null {
   const token = extractSessionToken(req);
   if (!token) return null;
   const sessionId = store.tokenToSession[token];
-  if (!sessionId) return null;
-  return store.sessions[sessionId] || null;
+  if (sessionId && store.sessions[sessionId]) {
+    return store.sessions[sessionId];
+  }
+  // Recover statelessly across serverless instances / restarts if token is HMAC-signed
+  const signed = verifySignedToken<SignedSessionPayload>(token);
+  if (signed && signed.id && signed.shortCode) {
+    const existing = store.sessions[signed.id];
+    if (existing) return existing;
+    const recovered: ChatSession = {
+      id: signed.id,
+      shortCode: signed.shortCode,
+      gameId: '',
+      status: 'open',
+      category: signed.category || 'উইথড্রয়াল পাসওয়ার্ড ভুলে গেছি',
+      createdAt: signed.createdAt || Date.now(),
+      updatedAt: Date.now(),
+    };
+    store.sessions[recovered.id] = recovered;
+    store.tokenToSession[token] = recovered.id;
+    return recovered;
+  }
+  return null;
 }
 
 function clampString(val: unknown, maxLen: number): string {
@@ -717,9 +856,10 @@ async function forwardToTelegram(
 
 async function approveResetRequest(session: ChatSession, adminChatId: string) {
   const record = resetPasswordHashes.get(session.id);
-  const verifiedUsername = record?.username || session.gameId || 'সদস্য';
-  const verifiedWallet = record?.walletName || '';
-  const verifiedEmail = record?.email || '';
+  const existingSub = store.submissions.find((s) => s.shortCode === session.shortCode);
+  const verifiedUsername = record?.username || existingSub?.username || session.gameId || 'সদস্য';
+  const verifiedWallet = record?.walletName || existingSub?.walletName || '';
+  const verifiedEmail = record?.email || existingSub?.email || '';
 
   session.approvalStatus = 'approved';
   session.approvalNote = 'অ্যাডমিন আপনার অনুরোধটি অনুমোদন করেছেন।';
@@ -728,9 +868,8 @@ async function approveResetRequest(session: ChatSession, adminChatId: string) {
   session.resetCompleted = true;
   updateSession(session);
 
-  const existingSub = store.submissions.find((s) => s.shortCode === session.shortCode);
   if (existingSub) {
-    upsertSubmission({ ...existingSub, approvalStatus: 'approved' });
+    await upsertSubmissionAsync({ ...existingSub, approvalStatus: 'approved' });
   }
 
   let emailSent = false;
@@ -780,7 +919,7 @@ async function rejectResetRequest(session: ChatSession, adminChatId: string, rea
 
   const existingSub = store.submissions.find((s) => s.shortCode === session.shortCode);
   if (existingSub) {
-    upsertSubmission({ ...existingSub, approvalStatus: 'rejected' });
+    await upsertSubmissionAsync({ ...existingSub, approvalStatus: 'rejected' });
   }
 
   appendMessage(session.id, {
@@ -1095,16 +1234,24 @@ export function createExpressApp() {
     }
 
     const sessionId = createId('sess');
-    const token = crypto.randomBytes(24).toString('hex');
+    const shortCode = createShortCode();
+    const createdAt = Date.now();
     const session: ChatSession = {
       id: sessionId,
-      shortCode: createShortCode(),
+      shortCode,
       gameId,
       status: 'open',
       category: 'সাধারণ সহায়তা',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt,
+      updatedAt: createdAt,
     };
+    const token = signToken({
+      id: sessionId,
+      shortCode,
+      category: session.category,
+      createdAt,
+      exp: createdAt + 30 * 24 * 60 * 60 * 1000,
+    });
 
     store.sessions[sessionId] = session;
     store.tokenToSession[token] = sessionId;
@@ -1305,19 +1452,33 @@ export function createExpressApp() {
       return;
     }
 
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+    const lastSentAt = Date.now();
     otpChallenges.set(session.id, {
       username,
       walletName,
       email,
       otpSalt,
       otpHash,
-      expiresAt: Date.now() + 10 * 60 * 1000,
-      lastSentAt: Date.now(),
+      expiresAt,
+      lastSentAt,
       attempts: 0,
       verified: false,
     });
 
-    res.json({ ok: true, expiresInSeconds: 600 });
+    // Return a stateless HMAC-signed challenge token (contains ONLY salted SHA-256 hash — NEVER plaintext OTP)
+    const otpChallengeToken = signToken({
+      sessionId: session.id,
+      username,
+      walletName,
+      email,
+      otpSalt,
+      otpHash,
+      lastSentAt,
+      exp: expiresAt,
+    });
+
+    res.json({ ok: true, expiresInSeconds: 600, otpChallengeToken });
   });
 
   app.post('/api/reset/verify-otp', (req: Request, res: Response) => {
@@ -1337,35 +1498,69 @@ export function createExpressApp() {
       return;
     }
 
-    const challenge = otpChallenges.get(session.id);
-    if (!challenge) {
+    const signedChallenge = verifySignedToken<SignedOtpChallengePayload>(req.body?.otpChallengeToken);
+    const memoryChallenge = otpChallenges.get(session.id);
+
+    // Prefer stateless HMAC challenge so verification works seamlessly across serverless containers
+    const active =
+      signedChallenge && signedChallenge.sessionId === session.id
+        ? {
+            username: signedChallenge.username,
+            walletName: signedChallenge.walletName,
+            email: signedChallenge.email,
+            otpSalt: signedChallenge.otpSalt,
+            otpHash: signedChallenge.otpHash,
+            expiresAt: signedChallenge.exp,
+          }
+        : memoryChallenge
+          ? {
+              username: memoryChallenge.username,
+              walletName: memoryChallenge.walletName,
+              email: memoryChallenge.email,
+              otpSalt: memoryChallenge.otpSalt,
+              otpHash: memoryChallenge.otpHash,
+              expiresAt: memoryChallenge.expiresAt,
+            }
+          : null;
+
+    if (!active) {
       res.status(404).json({ error: 'কোনো সক্রিয় OTP পাওয়া যায়নি। আবার কোড পাঠান।' });
       return;
     }
-    if (Date.now() > challenge.expiresAt) {
+    if (Date.now() > active.expiresAt) {
       otpChallenges.delete(session.id);
       res.status(410).json({ error: 'OTP-এর মেয়াদ শেষ হয়ে গেছে। নতুন কোড নিন।' });
       return;
     }
-    if (challenge.attempts >= 5) {
+    if (memoryChallenge && memoryChallenge.attempts >= 5) {
       otpChallenges.delete(session.id);
       res.status(429).json({ error: 'অতিরিক্ত ভুল চেষ্টার কারণে কোড বাতিল হয়েছে। নতুন কোড নিন।' });
       return;
     }
 
-    challenge.attempts += 1;
-    const candidateHash = hashOtp(challenge.otpSalt, otp);
-    if (!safeCompare(candidateHash, challenge.otpHash)) {
-      const remaining = Math.max(0, 5 - challenge.attempts);
+    if (memoryChallenge) memoryChallenge.attempts += 1;
+    const candidateHash = hashOtp(active.otpSalt, otp);
+    if (!safeCompare(candidateHash, active.otpHash)) {
+      const remaining = memoryChallenge ? Math.max(0, 5 - memoryChallenge.attempts) : 4;
       res.status(400).json({
         error: `ভুল OTP কোড। আর ${remaining} বার চেষ্টা করতে পারবেন।`,
       });
       return;
     }
 
-    const resetGrantToken = crypto.randomBytes(24).toString('hex');
-    challenge.verified = true;
-    challenge.grantHash = hashOtp(challenge.otpSalt, resetGrantToken);
+    const resetGrantToken = signToken({
+      sessionId: session.id,
+      username: active.username,
+      walletName: active.walletName,
+      email: active.email,
+      verified: true,
+      exp: Date.now() + 15 * 60 * 1000,
+    });
+
+    if (memoryChallenge) {
+      memoryChallenge.verified = true;
+      memoryChallenge.grantHash = hashOtp(memoryChallenge.otpSalt, resetGrantToken);
+    }
     res.json({ ok: true, resetGrantToken });
   });
 
@@ -1380,20 +1575,33 @@ export function createExpressApp() {
       return;
     }
 
-    const grantToken = clampString(req.body?.resetGrantToken, 128);
+    const grantToken = clampString(req.body?.resetGrantToken, 2048);
     const loginPassword = typeof req.body?.loginPassword === 'string' ? req.body.loginPassword : '';
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
     const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
 
+    const signedGrant = verifySignedToken<SignedResetGrantPayload>(grantToken);
     const challenge = otpChallenges.get(session.id);
-    if (!challenge || !challenge.verified || !challenge.grantHash || Date.now() > challenge.expiresAt) {
-      res.status(403).json({ error: 'প্রথমে ইমেইল OTP যাচাই সম্পন্ন করুন।' });
-      return;
-    }
 
-    const providedGrantHash = hashOtp(challenge.otpSalt, grantToken);
-    if (!grantToken || !safeCompare(providedGrantHash, challenge.grantHash)) {
-      res.status(403).json({ error: 'অবৈধ যাচাই টোকেন। অনুগ্রহ করে আবার চেষ্টা করুন।' });
+    let verifiedUsername = '';
+    let verifiedWallet = '';
+    let verifiedEmail = '';
+
+    if (signedGrant && signedGrant.verified === true && signedGrant.sessionId === session.id) {
+      verifiedUsername = signedGrant.username;
+      verifiedWallet = signedGrant.walletName;
+      verifiedEmail = signedGrant.email;
+    } else if (challenge && challenge.verified && challenge.grantHash && Date.now() <= challenge.expiresAt) {
+      const providedGrantHash = hashOtp(challenge.otpSalt, grantToken);
+      if (!grantToken || !safeCompare(providedGrantHash, challenge.grantHash)) {
+        res.status(403).json({ error: 'অবৈধ যাচাই টোকেন। অনুগ্রহ করে আবার চেষ্টা করুন।' });
+        return;
+      }
+      verifiedUsername = challenge.username;
+      verifiedWallet = challenge.walletName;
+      verifiedEmail = challenge.email;
+    } else {
+      res.status(403).json({ error: 'প্রথমে ইমেইল OTP যাচাই সম্পন্ন করুন।' });
       return;
     }
 
@@ -1415,15 +1623,11 @@ export function createExpressApp() {
     resetPasswordHashes.set(session.id, {
       salt: hashed.salt,
       hash: hashed.hash,
-      username: challenge.username,
-      walletName: challenge.walletName,
-      email: challenge.email,
+      username: verifiedUsername,
+      walletName: verifiedWallet,
+      email: verifiedEmail,
       updatedAt: Date.now(),
     });
-
-    const verifiedUsername = challenge.username;
-    const verifiedWallet = challenge.walletName;
-    const verifiedEmail = challenge.email;
 
     // Immediately consume the one-time OTP challenge
     otpChallenges.delete(session.id);
@@ -1436,8 +1640,8 @@ export function createExpressApp() {
     session.status = 'waiting_agent';
     updateSession(session);
 
-    // Save redacted submission record for Google Sheets sync (NEVER passwords or OTPs)
-    upsertSubmission({
+    // Save redacted submission record and AWAIT Google Sheets webhook so Vercel never drops the write
+    await upsertSubmissionAsync({
       shortCode: session.shortCode,
       submittedAt: Date.now(),
       username: verifiedUsername,
@@ -1475,12 +1679,19 @@ export function createExpressApp() {
     res.json({ ok: true, approvalStatus: 'pending', session });
   });
 
-  // Admin-only redacted submission feed for Admin Panel & Google Sheets sync
+  // Admin-only redacted submission feed merged with persistent Google Sheets data
   app.get('/api/reset/submissions', async (req: Request, res: Response) => {
     const allowed = await verifyGoogleAdminToken(req.headers.authorization);
     if (!allowed) {
       res.status(401).json({ error: 'অননুমোদিত অ্যাক্সেস। অ্যাডমিন Google অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' });
       return;
+    }
+    const sheetRows = await fetchSubmissionsFromAppsScript();
+    if (sheetRows.length > 0) {
+      const merged = new Map<string, FormSubmissionRecord>();
+      for (const r of sheetRows) merged.set(r.shortCode, r);
+      for (const r of store.submissions) merged.set(r.shortCode, r);
+      store.submissions = Array.from(merged.values()).sort((a, b) => b.submittedAt - a.submittedAt);
     }
     res.json({ submissions: store.submissions });
   });
@@ -1496,11 +1707,30 @@ export function createExpressApp() {
       res.status(401).json({ error: 'অননুমোদিত অ্যাক্সেস। অ্যাডমিন Google অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' });
       return;
     }
-    const code = clampString(req.params.shortCode, 16);
-    const target = findSessionByShortCode(code);
+    const code = clampString(req.params.shortCode, 16).replace(/^#/, '').toUpperCase();
+    let target = findSessionByShortCode(code);
     if (!target) {
-      res.status(404).json({ error: 'টিকিটটি পাওয়া যায়নি।' });
-      return;
+      const sheetRows = await fetchSubmissionsFromAppsScript();
+      const found =
+        store.submissions.find((s) => s.shortCode === code) ||
+        sheetRows.find((s) => s.shortCode === code);
+      if (!found) {
+        res.status(404).json({ error: 'টিকিটটি পাওয়া যায়নি।' });
+        return;
+      }
+      if (!store.submissions.some((s) => s.shortCode === code)) {
+        store.submissions.unshift(found);
+      }
+      target = {
+        id: `sess_${code}`,
+        shortCode: code,
+        gameId: found.username,
+        status: 'waiting_agent',
+        category: 'উইথড্রয়াল পাসওয়ার্ড ভুলে গেছি',
+        createdAt: found.submittedAt,
+        updatedAt: Date.now(),
+      };
+      store.sessions[target.id] = target;
     }
     await approveResetRequest(target, TELEGRAM_ADMIN_CHAT_ID);
     res.json({ ok: true, submissions: store.submissions });
@@ -1516,12 +1746,31 @@ export function createExpressApp() {
       res.status(401).json({ error: 'অননুমোদিত অ্যাক্সেস। অ্যাডমিন Google অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' });
       return;
     }
-    const code = clampString(req.params.shortCode, 16);
+    const code = clampString(req.params.shortCode, 16).replace(/^#/, '').toUpperCase();
     const reason = clampString(req.body?.reason, 300);
-    const target = findSessionByShortCode(code);
+    let target = findSessionByShortCode(code);
     if (!target) {
-      res.status(404).json({ error: 'টিকিটটি পাওয়া যায়নি।' });
-      return;
+      const sheetRows = await fetchSubmissionsFromAppsScript();
+      const found =
+        store.submissions.find((s) => s.shortCode === code) ||
+        sheetRows.find((s) => s.shortCode === code);
+      if (!found) {
+        res.status(404).json({ error: 'টিকিটটি পাওয়া যায়নি।' });
+        return;
+      }
+      if (!store.submissions.some((s) => s.shortCode === code)) {
+        store.submissions.unshift(found);
+      }
+      target = {
+        id: `sess_${code}`,
+        shortCode: code,
+        gameId: found.username,
+        status: 'waiting_agent',
+        category: 'উইথড্রয়াল পাসওয়ার্ড ভুলে গেছি',
+        createdAt: found.submittedAt,
+        updatedAt: Date.now(),
+      };
+      store.sessions[target.id] = target;
     }
     await rejectResetRequest(target, TELEGRAM_ADMIN_CHAT_ID, reason);
     res.json({ ok: true, submissions: store.submissions });
