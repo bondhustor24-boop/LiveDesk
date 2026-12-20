@@ -15,8 +15,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  initSheetsAuth,
-  signInForSheets,
+  initAdminAuth,
+  signInForAdmin,
   signOutSheets,
 } from '../lib/googleSheetsAuth';
 import { formatShortTimeBn } from '../lib/validation';
@@ -57,10 +57,10 @@ export function AdminPanel() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsub = initSheetsAuth(
-      (signedUser, token) => {
+    const unsub = initAdminAuth(
+      (signedUser, idToken) => {
         setUser(signedUser);
-        setAccessToken(token);
+        setAccessToken(idToken);
         setNeedsAuth(false);
         setIsCheckingAuth(false);
       },
@@ -85,7 +85,12 @@ export function AdminPanel() {
       if (subRes.status === 401 || chatRes.status === 401) {
         setNeedsAuth(true);
         setAccessToken(null);
-        setErrorMsg('অননুমোদিত অ্যাকাউন্ট। অনুগ্রহ করে অ্যাডমিন Gmail দিয়ে সাইন ইন করুন।');
+        const signedEmail = user?.email || '';
+        setErrorMsg(
+          signedEmail
+            ? `আপনি ${signedEmail} দিয়ে সাইন ইন করেছেন। অনুগ্রহ করে bondhu.stor24@gmail.com দিয়ে সাইন ইন করুন।`
+            : 'অননুমোদিত অ্যাকাউন্ট। অনুগ্রহ করে bondhu.stor24@gmail.com দিয়ে সাইন ইন করুন।',
+        );
         return;
       }
       const subData = (await subRes.json()) as {
@@ -125,12 +130,24 @@ export function AdminPanel() {
     setIsLoggingIn(true);
     setErrorMsg(null);
     try {
-      const result = await signInForSheets();
+      const result = await signInForAdmin();
       setUser(result.user);
-      setAccessToken(result.accessToken);
+      setAccessToken(result.idToken);
       setNeedsAuth(false);
-    } catch {
-      setErrorMsg('সাইন-ইন বাতিল বা ব্লক হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (code === 'auth/unauthorized-domain') {
+        setErrorMsg(
+          `এই ডোমেইনটি (${window.location.hostname}) Firebase Auth Authorized Domains-এ যুক্ত করা নেই। Firebase Console → Authentication → Settings → Authorized domains-এ এটি যোগ করুন।`,
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setErrorMsg('ব্রাউজার সাইন-ইন পপ-আপ ব্লক করেছে। পপ-আপ অনুমতি দিয়ে আবার চেষ্টা করুন।');
+      } else if (code === 'auth/popup-closed-by-user') {
+        setErrorMsg('সাইন-ইন পপ-আপ বন্ধ করা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      } else {
+        setErrorMsg('সাইন-ইন সম্পন্ন করা যায়নি। অনুগ্রহ করে bondhu.stor24@gmail.com দিয়ে আবার চেষ্টা করুন।');
+      }
     } finally {
       setIsLoggingIn(false);
     }

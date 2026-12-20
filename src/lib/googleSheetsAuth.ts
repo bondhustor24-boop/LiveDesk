@@ -16,9 +16,12 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0
 const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
+provider.addScope('email');
+provider.addScope('profile');
 for (const scope of SHEETS_SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({ prompt: 'select_account' });
 
 // Keep OAuth access token strictly in JS memory — NEVER localStorage or sessionStorage
 let isSigningIn = false;
@@ -36,6 +39,44 @@ export function initSheetsAuth(
       onAuthFailure();
     }
   });
+}
+
+export function initAdminAuth(
+  onAuthSuccess: (user: User, idToken: string, accessToken: string | null) => void,
+  onAuthFailure: () => void,
+) {
+  return onAuthStateChanged(auth, (user: User | null) => {
+    if (user) {
+      void user
+        .getIdToken()
+        .then((idToken) => onAuthSuccess(user, idToken, cachedAccessToken))
+        .catch(() => {
+          if (!isSigningIn) onAuthFailure();
+        });
+    } else if (!isSigningIn) {
+      cachedAccessToken = null;
+      onAuthFailure();
+    }
+  });
+}
+
+export async function signInForAdmin(): Promise<{
+  user: User;
+  idToken: string;
+  accessToken: string | null;
+}> {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      cachedAccessToken = credential.accessToken;
+    }
+    const idToken = await result.user.getIdToken(true);
+    return { user: result.user, idToken, accessToken: cachedAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
 }
 
 export async function signInForSheets(): Promise<{ user: User; accessToken: string }> {

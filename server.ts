@@ -131,18 +131,86 @@ async function pushSubmissionToAppsScript(record: FormSubmissionRecord) {
   }
 }
 
+function getFirebaseWebApiKey(): string {
+  if (process.env.FIREBASE_API_KEY) return process.env.FIREBASE_API_KEY.trim();
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
+      return String(cfg.apiKey || '').trim();
+    }
+  } catch {
+    // Ignore read error
+  }
+  return '';
+}
+
 async function verifyGoogleAdminToken(authHeader?: string): Promise<boolean> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
-  const accessToken = authHeader.slice(7).trim();
-  if (accessToken.length < 16) return false;
+  const token = authHeader.slice(7).trim();
+  if (token.length < 16) return false;
+
+  // 1) Firebase ID token (3-segment JWT) — verified via Firebase Identity Toolkit
+  if (token.split('.').length === 3) {
+    const apiKey = getFirebaseWebApiKey();
+    if (apiKey) {
+      try {
+        const res = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: token }),
+          },
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            users?: Array<{ email?: string; emailVerified?: boolean }>;
+          };
+          const user = data.users?.[0];
+          if (
+            user &&
+            user.emailVerified === true &&
+            typeof user.email === 'string' &&
+            safeCompare(user.email.toLowerCase(), ADMIN_EMAIL)
+          ) {
+            return true;
+          }
+        }
+      } catch {
+        // Fall through to Google OAuth verification
+      }
+    }
+  }
+
+  // 2) Google OAuth access token — check userinfo, then tokeninfo fallback
   try {
     const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: { Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) return false;
-    const info = (await res.json()) as { email?: string; email_verified?: boolean };
+    if (res.ok) {
+      const info = (await res.json()) as { email?: string; email_verified?: boolean };
+      if (
+        info.email_verified === true &&
+        typeof info.email === 'string' &&
+        safeCompare(info.email.toLowerCase(), ADMIN_EMAIL)
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // Fall through to tokeninfo
+  }
+
+  try {
+    const infoRes = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(token)}`,
+    );
+    if (!infoRes.ok) return false;
+    const info = (await infoRes.json()) as { email?: string; email_verified?: string | boolean };
+    const verified = info.email_verified === true || info.email_verified === 'true';
     return (
-      info.email_verified === true &&
+      verified &&
       typeof info.email === 'string' &&
       safeCompare(info.email.toLowerCase(), ADMIN_EMAIL)
     );
